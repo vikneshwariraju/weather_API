@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from database import engine, get_db, SessionLocal
 
 from models import Base, Consumer, APIKey, APIUsage
+from fastapi.middleware.cors import CORSMiddleware
 
 
 # --------------------------------
@@ -110,6 +111,17 @@ app = FastAPI(
     description="Weather API provider using FastAPI, PostgreSQL and Open-Meteo"
 )
 
+# --------------------------------
+# CORS CONFIGURATION
+# --------------------------------
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # --------------------------------
 # CITY CONFIGURATION
@@ -859,6 +871,42 @@ def create_api_key(
 
     }
 
+
+# --------------------------------
+# GET ALL API KEYS
+# ADMIN ONLY
+# --------------------------------
+
+@app.get("/api/v1/api-keys")
+def get_api_keys(
+    db: Session = Depends(get_db),
+    admin_access: bool = Depends(verify_admin_access)
+):
+    api_keys = (
+        db.query(APIKey)
+        .order_by(APIKey.id.desc())
+        .all()
+    )
+
+    return {
+        "total_api_keys": len(api_keys),
+        "api_keys": [
+            {
+                "id": key.id,
+                "consumer_id": key.consumer_id,
+                "consumer_name": (
+                    db.query(Consumer)
+                    .filter(Consumer.id == key.consumer_id)
+                    .first()
+                    .name
+                ),
+                "key_prefix": key.key_prefix,
+                "is_active": key.is_active,
+                "last_used_at": key.last_used_at
+            }
+            for key in api_keys
+        ]
+    }
 
 # --------------------------------
 # REVOKE API KEY
