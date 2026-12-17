@@ -696,3 +696,22 @@ td {
     gap: 10px;
   }
 }
+
+.request-count {
+  margin-left: auto;
+  background: #2563eb;
+  color: white;
+  border-radius: 20px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.request-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.request-actions button {
+  cursor: pointer;
+}
