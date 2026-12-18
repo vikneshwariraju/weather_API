@@ -1,16 +1,14 @@
-
 import os
 import time
 import threading
 import secrets
 import hashlib
-import smtplib
 import httpx
 
 from collections import deque
 from datetime import datetime, timezone
 from typing import Literal
-from email.message import EmailMessage
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from cryptography.fernet import Fernet, InvalidToken
@@ -51,6 +49,14 @@ load_dotenv()
 
 ADMIN_SECRET = os.getenv("ADMIN_SECRET")
 ENCRYPTION_KEY = os.getenv("API_KEY_ENCRYPTION_KEY")
+OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
+
+# Which provider is asked first: "openweather" (default) or "openmeteo".
+# The other one is used automatically as a backup if the first fails.
+WEATHER_PROVIDER = os.getenv("WEATHER_PROVIDER", "openweather").strip().lower()
+
+if WEATHER_PROVIDER not in ("openweather", "openmeteo"):
+    WEATHER_PROVIDER = "openweather"
 
 if not ADMIN_SECRET:
     raise RuntimeError("ADMIN_SECRET is missing in .env")
@@ -80,7 +86,7 @@ Base.metadata.create_all(bind=engine)
 app = FastAPI(
     title="WeatherHub API",
     version="1.0.0",
-    description="Weather API provider using FastAPI, PostgreSQL and Open-Meteo"
+    description="WeatherHub API: OpenWeather and Open-Meteo with automatic fallback"
 )
 
 
@@ -88,16 +94,34 @@ app = FastAPI(
 # CORS
 # ========================================
 
+# Browser apps on other machines are only allowed if their origin is listed in
+# CORS_ORIGINS (comma separated), or CORS_ORIGINS=* to allow any origin.
+# Server-to-server clients (curl, Python, Postman) are never affected by CORS.
+# Authentication uses the X-API-Key header, not cookies, so credentials are off.
+
+DEFAULT_CORS_ORIGINS = (
+    "http://localhost:5173,http://127.0.0.1:5173,"
+    "http://localhost:5500,http://127.0.0.1:5500"
+)
+
+CORS_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", DEFAULT_CORS_ORIGINS).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://10.170.21.31:5173",
-    ],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "X-Cache",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "Retry-After"
+    ],
 )
 
 
@@ -315,55 +339,6 @@ def verify_admin_access(
     return True
 
 
-# ========================================
-# EMAIL NOTIFICATION
-# ========================================
-
-def send_admin_notification(request_data):
-
-    admin_email = os.getenv("ADMIN_NOTIFICATION_EMAIL")
-    sender_email = os.getenv("SMTP_EMAIL")
-    sender_password = os.getenv("SMTP_APP_PASSWORD")
-
-    if not all([admin_email, sender_email, sender_password]):
-        print("Email notification skipped: SMTP settings missing.")
-        return False
-
-    message = EmailMessage()
-
-    message["Subject"] = "New WeatherHub API Access Request"
-    message["From"] = sender_email
-    message["To"] = admin_email
-
-    message.set_content(
-        f"""
-A new developer requested WeatherHub API access.
-
-Name: {request_data.name}
-Email: {request_data.email}
-Organization: {request_data.organization or "Not provided"}
-Purpose: {request_data.purpose}
-
-Open your WeatherHub Admin Dashboard to review the request.
-"""
-    )
-
-    try:
-
-        with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as server:
-
-            server.starttls()
-            server.login(sender_email, sender_password)
-            server.send_message(message)
-
-        print("Admin notification email sent.")
-        return True
-
-    except Exception as error:
-
-        print("Email notification failed:", error)
-        return False
-
 
 # ========================================
 # WEATHER CONDITION
@@ -406,31 +381,206 @@ def get_weather_condition(code):
 
 
 # ========================================
-# OPEN-METEO REQUEST
+# WEATHER PROVIDERS: OPEN-METEO + OPENWEATHER FALLBACK
 # ========================================
 
+def openweather_condition_to_code(weather_id: int, cloud_cover: int = 0):
+    """Convert OpenWeather condition groups to approximate WMO codes."""
+    if 200 <= weather_id < 300:
+        return 95  # Thunderstorm
+    if 300 <= weather_id < 400:
+        return 51  # Drizzle
+    if 500 <= weather_id < 600:
+        return 61  # Rain
+    if 600 <= weather_id < 700:
+        return 71  # Snow
+    if 700 <= weather_id < 800:
+        return 45  # Mist / fog / atmosphere
+    if weather_id == 800:
+        return 0   # Clear
+    if weather_id > 800:
+        return 3 if cloud_cover >= 80 else 2
+    return 0
+
+
+def fetch_openweather_current(params):
+    """Fetch current weather from OpenWeather and normalize its response."""
+    if not OPENWEATHER_API_KEY:
+        raise RuntimeError("OPENWEATHER_API_KEY is not configured")
+
+    url = "https://api.openweathermap.org/data/2.5/weather"
+    openweather_params = {
+        "lat": params["latitude"],
+        "lon": params["longitude"],
+        "appid": OPENWEATHER_API_KEY,
+        "units": "metric"
+    }
+
+    response = httpx.get(url, params=openweather_params, timeout=15)
+    response.raise_for_status()
+    payload = response.json()
+
+    main = payload.get("main", {})
+    wind = payload.get("wind", {})
+    clouds = payload.get("clouds", {})
+    weather_items = payload.get("weather", [])
+    weather_item = weather_items[0] if weather_items else {}
+
+    cloud_cover = int(clouds.get("all", 0))
+    weather_code = openweather_condition_to_code(
+        int(weather_item.get("id", 800)), cloud_cover
+    )
+
+    observed_at = datetime.fromtimestamp(
+        int(payload.get("dt", time.time())), timezone.utc
+    ).astimezone(ZoneInfo("Asia/Kolkata"))
+
+    sunrise = payload.get("sys", {}).get("sunrise")
+    sunset = payload.get("sys", {}).get("sunset")
+    now_timestamp = int(payload.get("dt", time.time()))
+    is_day = 1 if sunrise and sunset and sunrise <= now_timestamp < sunset else 0
+
+    current = {
+        "temperature_2m": main.get("temp"),
+        "relative_humidity_2m": main.get("humidity"),
+        "apparent_temperature": main.get("feels_like"),
+        "precipitation": payload.get("rain", {}).get("1h", 0)
+                         + payload.get("snow", {}).get("1h", 0),
+        "weather_code": weather_code,
+        "cloud_cover": cloud_cover,
+        # OpenWeather returns m/s; convert to km/h to match Open-Meteo
+        "wind_speed_10m": round((wind.get("speed") or 0) * 3.6, 1),
+        "is_day": is_day,
+        "time": observed_at.strftime("%Y-%m-%dT%H:%M")
+    }
+
+    return {
+        "current": current,
+        "current_units": {
+            "temperature_2m": "°C",
+            "relative_humidity_2m": "%",
+            "apparent_temperature": "°C",
+            "precipitation": "mm",
+            "cloud_cover": "%",
+            "wind_speed_10m": "km/h"
+        },
+        "provider": "OpenWeather"
+    }
+
+
+def fetch_openweather_forecast(params):
+    """Build daily forecast data from OpenWeather's free 5-day / 3-hour forecast.
+
+    The free plan has no 7-day daily endpoint, so the 3-hour slots are grouped
+    by local (IST) date. The result uses the same shape as Open-Meteo's "daily".
+    """
+    if not OPENWEATHER_API_KEY:
+        raise RuntimeError("OPENWEATHER_API_KEY is not configured")
+
+    response = httpx.get(
+        "https://api.openweathermap.org/data/2.5/forecast",
+        params={
+            "lat": params["latitude"],
+            "lon": params["longitude"],
+            "appid": OPENWEATHER_API_KEY,
+            "units": "metric"
+        },
+        timeout=15
+    )
+    response.raise_for_status()
+    slots = response.json()["list"]
+
+    ist = ZoneInfo("Asia/Kolkata")
+    days = {}
+
+    for slot in slots:
+        day = datetime.fromtimestamp(int(slot["dt"]), timezone.utc).astimezone(ist).strftime("%Y-%m-%d")
+        main = slot.get("main", {})
+        weather_id = int((slot.get("weather") or [{}])[0].get("id", 800))
+        cloud_cover = int(slot.get("clouds", {}).get("all", 0))
+
+        entry = days.setdefault(day, {
+            "temps_max": [], "temps_min": [], "feels": [],
+            "rain": 0.0, "pop": 0.0, "wind": 0.0, "codes": []
+        })
+
+        entry["temps_max"].append(main.get("temp_max", main.get("temp")))
+        entry["temps_min"].append(main.get("temp_min", main.get("temp")))
+        entry["feels"].append(main.get("feels_like"))
+        entry["rain"] += slot.get("rain", {}).get("3h", 0) + slot.get("snow", {}).get("3h", 0)
+        entry["pop"] = max(entry["pop"], float(slot.get("pop", 0)))
+        entry["wind"] = max(entry["wind"], float(slot.get("wind", {}).get("speed", 0)))
+        entry["codes"].append(openweather_condition_to_code(weather_id, cloud_cover))
+
+    dates = sorted(days)
+
+    daily = {
+        "time": dates,
+        "weather_code": [max(days[d]["codes"]) for d in dates],
+        "temperature_2m_max": [round(max(days[d]["temps_max"]), 1) for d in dates],
+        "temperature_2m_min": [round(min(days[d]["temps_min"]), 1) for d in dates],
+        "apparent_temperature_max": [round(max(days[d]["feels"]), 1) for d in dates],
+        "precipitation_sum": [round(days[d]["rain"], 1) for d in dates],
+        "precipitation_probability_max": [round(days[d]["pop"] * 100) for d in dates],
+        # OpenWeather gives m/s; convert to km/h to match Open-Meteo
+        "wind_speed_10m_max": [round(days[d]["wind"] * 3.6, 1) for d in dates],
+    }
+
+    return {"daily": daily, "provider": "OpenWeather"}
+
+
+def fetch_openmeteo(params):
+    response = httpx.get(
+        "https://api.open-meteo.com/v1/forecast",
+        params=params,
+        timeout=15
+    )
+    response.raise_for_status()
+    data = response.json()
+    data["provider"] = "Open-Meteo"
+    return data
+
+
+def describe_error(error: Exception):
+    """Short, safe error text. httpx errors contain the full URL (with the API key)."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"HTTP {error.response.status_code}"
+    return type(error).__name__
+
+
 def fetch_weather(params):
+    """Ask the preferred provider first, then the other one as a backup."""
+    wants_current = "current" in params
 
-    url = "https://api.open-meteo.com/v1/forecast"
+    providers = ["openweather", "openmeteo"]
 
-    try:
+    if WEATHER_PROVIDER == "openmeteo":
+        providers.reverse()
 
-        response = httpx.get(
-            url,
-            params=params,
-            timeout=15
-        )
+    if not OPENWEATHER_API_KEY:
+        providers.remove("openweather")
 
-        response.raise_for_status()
+    errors = []
 
-        return response.json()
+    for provider in providers:
+        try:
+            if provider == "openmeteo":
+                return fetch_openmeteo(params)
 
-    except httpx.HTTPError:
+            if wants_current:
+                return fetch_openweather_current(params)
 
-        raise HTTPException(
-            status_code=502,
-            detail="Weather provider is currently unavailable"
-        )
+            return fetch_openweather_forecast(params)
+
+        except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as error:
+            errors.append(f"{provider}: {describe_error(error)}")
+
+    print("Weather providers failed ->", "; ".join(errors))
+
+    raise HTTPException(
+        status_code=502,
+        detail="Weather providers are currently unavailable"
+    )
 
 
 # ========================================
@@ -550,6 +700,11 @@ def verify_api_key(
             status_code=401,
             detail="API key is required"
         )
+
+    x_api_key = x_api_key.strip()
+
+    if not x_api_key:
+        raise HTTPException(status_code=401, detail="API key is required")
 
     hashed_key = hash_api_key(x_api_key)
 
@@ -718,13 +873,10 @@ def submit_access_request(
             detail="Unable to submit request. Please try again."
         )
 
-    email_sent = send_admin_notification(new_request)
-
     return {
         "message": "Access request submitted successfully",
         "request_id": new_request.id,
-        "status": new_request.status,
-        "email_notification_sent": email_sent
+        "status": new_request.status
     }
 
 
@@ -1103,7 +1255,7 @@ def get_weather(
         ),
         "units": data.get("current_units", {}),
         "time": current["time"],
-        "provider": "Open-Meteo",
+        "provider": data.get("provider", "Open-Meteo"),
         "consumer_id": api_key.consumer_id
     }
 
@@ -1170,6 +1322,7 @@ def get_forecast(
     return {
         "city": city,
         "total_days": len(forecast),
+        "provider": data.get("provider"),
         "consumer_id": api_key.consumer_id,
         "forecast": forecast
     }
@@ -1465,3 +1618,5 @@ def get_api_usage(
             for item in recent_requests
         ]
     }
+
+print("ACTIVE CORS_ORIGINS:", CORS_ORIGINS)

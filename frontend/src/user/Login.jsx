@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import api from "../services/api";
@@ -9,10 +8,10 @@ function Login() {
 
   const [formData, setFormData] = useState({
     email: "",
-    api_key: "",
+    password: "",
   });
 
-  const [showKey, setShowKey] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -27,8 +26,8 @@ function Login() {
     e.preventDefault();
     setError("");
 
-    if (!formData.email.trim() || !formData.api_key.trim()) {
-      setError("Please enter your email and API key.");
+    if (!formData.email.trim() || !formData.password) {
+      setError("Please enter your email and password.");
       return;
     }
 
@@ -37,7 +36,7 @@ function Login() {
 
       const response = await api.post("/api/v1/auth/login", {
         email: formData.email.trim().toLowerCase(),
-        api_key: formData.api_key.trim(),
+        password: formData.password,
       });
 
       sessionStorage.setItem(
@@ -45,16 +44,17 @@ function Login() {
         JSON.stringify(response.data.consumer)
       );
 
+      // The server returns the developer's API key after a successful login
       sessionStorage.setItem(
         "weatherhub_api_key",
-        formData.api_key.trim()
+        response.data.api_key
       );
 
       navigate("/dashboard");
     } catch (err) {
       setError(
         err.response?.data?.detail ||
-        "Login failed. Please check your email and API key."
+        "Login failed. Please check your email and password."
       );
     } finally {
       setLoading(false);
@@ -118,7 +118,7 @@ function Login() {
           <span className="auth-card-eyebrow">WELCOME BACK</span>
           <h2>Sign in to your account</h2>
           <p className="auth-card-description">
-            Enter your registered email and API key to continue.
+            Enter your registered email and password to continue.
           </p>
 
           {error && (
@@ -145,15 +145,15 @@ function Login() {
             </div>
 
             <div className="auth-form-group">
-              <label htmlFor="login-api-key">API Key</label>
+              <label htmlFor="login-password">Password</label>
 
               <div className="auth-password-wrapper">
                 <input
-                  id="login-api-key"
-                  type={showKey ? "text" : "password"}
-                  name="api_key"
-                  placeholder="Enter your WeatherHub API key"
-                  value={formData.api_key}
+                  id="login-password"
+                  type={showPassword ? "text" : "password"}
+                  name="password"
+                  placeholder="Enter your password"
+                  value={formData.password}
                   onChange={handleChange}
                   autoComplete="current-password"
                   required
@@ -162,14 +162,14 @@ function Login() {
                 <button
                   type="button"
                   className="auth-show-button"
-                  onClick={() => setShowKey(!showKey)}
+                  onClick={() => setShowPassword(!showPassword)}
                 >
-                  {showKey ? "Hide" : "Show"}
+                  {showPassword ? "Hide" : "Show"}
                 </button>
               </div>
 
               <small className="auth-input-hint">
-                Use the API key provided after your access request is approved.
+                Use the password you chose when you requested access. Your API key appears on the dashboard after you sign in.
               </small>
             </div>
 

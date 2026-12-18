@@ -2,7 +2,8 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../services/api";
-import "./Auth.css";
+import "../App.css";
+
 
 function Register() {
   const [formData, setFormData] = useState({
@@ -10,243 +11,264 @@ function Register() {
     email: "",
     organization: "",
     purpose: "",
+    password: ""
   });
 
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState(false);
+  const [successMessage, setSuccessMessage] = useState("");
+  const [errorMessage, setErrorMessage] = useState("");
 
   const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
+    const { name, value } = e.target;
+
+    setFormData((previousData) => ({
+      ...previousData,
+      [name]: value
+    }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError("");
+
+    setLoading(true);
+    setSuccessMessage("");
+    setErrorMessage("");
 
     try {
-      setLoading(true);
+      const response = await api.post(
+        "/api/v1/access-requests",
+        {
+          name: formData.name.trim(),
+          email: formData.email.trim(),
+          organization: formData.organization.trim(),
+          purpose: formData.purpose.trim(),
+          password: formData.password
+        }
+      );
 
-      await api.post("/api/v1/access-requests", {
-        ...formData,
-        name: formData.name.trim(),
-        email: formData.email.trim().toLowerCase(),
-        organization: formData.organization.trim(),
-        purpose: formData.purpose.trim(),
+      setSuccessMessage(
+        response.data.message ||
+        "Access request submitted successfully!"
+      );
+
+      setFormData({
+        name: "",
+        email: "",
+        organization: "",
+        purpose: "",
+        password: ""
       });
 
-      setSuccess(true);
-    } catch (err) {
-      const detail = err.response?.data?.detail;
+    } catch (error) {
+      console.error("Registration error:", error);
 
-      setError(
-        typeof detail === "string"
-          ? detail
-          : "Unable to submit your request. Please try again."
-      );
+      const detail = error.response?.data?.detail;
+
+      if (Array.isArray(detail)) {
+        setErrorMessage(
+          detail.map((item) => item.msg).join(", ")
+        );
+      } else if (typeof detail === "string") {
+        setErrorMessage(detail);
+      } else if (detail?.message) {
+        setErrorMessage(detail.message);
+      } else {
+        setErrorMessage(
+          "Unable to submit your request. Please try again."
+        );
+      }
+
     } finally {
       setLoading(false);
     }
   };
 
-  if (success) {
-    return (
-      <div className="auth-page">
-
-        <header className="auth-header">
-          <Link to="/login" className="auth-brand">
-            <div className="auth-brand-icon">W</div>
-            <div>
-              <h2>WeatherHub</h2>
-              <span>Developer Portal</span>
-            </div>
-          </Link>
-        </header>
-
-        <main className="auth-success-container">
-          <section className="auth-card auth-success-card">
-            <div className="success-icon">✓</div>
-
-            <span className="auth-card-eyebrow">REQUEST SUBMITTED</span>
-
-            <h2>You're one step closer!</h2>
-
-            <p>
-              Your WeatherHub API access request has been submitted
-              successfully. Our administrator will review your request.
-            </p>
-
-            <div className="request-status-box">
-              <span>Request status</span>
-              <strong>Pending approval</strong>
-            </div>
-
-            <Link to="/login" className="auth-submit-button auth-link-button">
-              Go to Login →
-            </Link>
-
-            <p className="auth-success-note">
-              Once approved, you will receive your API key from the administrator.
-            </p>
-          </section>
-        </main>
-
-        <footer className="auth-footer">
-          © 2026 WeatherHub API. Built for developers.
-        </footer>
-
-      </div>
-    );
-  }
-
   return (
-    <div className="auth-page">
+    <div
+      style={{
+        minHeight: "100vh",
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "center",
+        background: "#f4f7ff",
+        padding: "25px"
+      }}
+    >
+      <div
+        style={{
+          width: "100%",
+          maxWidth: "450px",
+          background: "#ffffff",
+          padding: "30px",
+          borderRadius: "18px",
+          boxShadow: "0 8px 30px rgba(0,0,0,0.08)"
+        }}
+      >
+        <h2 style={{ textAlign: "center", color: "#2563eb" }}>
+          WeatherHub API
+        </h2>
 
-      <div className="auth-background-shape shape-one"></div>
-      <div className="auth-background-shape shape-two"></div>
+        <h3 style={{ textAlign: "center" }}>
+          Request API Access
+        </h3>
 
-      <header className="auth-header">
-        <Link to="/login" className="auth-brand">
-          <div className="auth-brand-icon">W</div>
-          <div>
-            <h2>WeatherHub</h2>
-            <span>Developer Portal</span>
+        <p style={{ textAlign: "center", color: "#777" }}>
+          Register to start using WeatherHub API.
+        </p>
+
+        {successMessage && (
+          <div
+            style={{
+              background: "#dcfce7",
+              color: "#166534",
+              padding: "12px",
+              borderRadius: "8px",
+              marginBottom: "15px"
+            }}
+          >
+            {successMessage}
           </div>
-        </Link>
+        )}
 
-        <div className="auth-header-text">
-          Already have access?
-          <Link to="/login"> Sign in</Link>
-        </div>
-      </header>
-
-      <main className="auth-main register-main">
-
-        <section className="auth-intro">
-          <span className="auth-intro-tag">JOIN OUR DEVELOPER COMMUNITY</span>
-
-          <h1>
-            Start building
-            <br />
-            with <span>weather data.</span>
-          </h1>
-
-          <p>
-            Request access to WeatherHub API and start integrating
-            weather information into your applications.
-          </p>
-
-          <div className="auth-feature-list">
-            <div><span>✓</span> Simple API integration</div>
-            <div><span>✓</span> Developer documentation</div>
-            <div><span>✓</span> Secure API access approval</div>
+        {errorMessage && (
+          <div
+            style={{
+              background: "#fee2e2",
+              color: "#b91c1c",
+              padding: "12px",
+              borderRadius: "8px",
+              marginBottom: "15px"
+            }}
+          >
+            {errorMessage}
           </div>
-        </section>
+        )}
 
-        <section className="auth-card register-card">
-
-          <div className="auth-card-icon">+</div>
-
-          <span className="auth-card-eyebrow">CREATE DEVELOPER ACCESS</span>
-          <h2>Request API access</h2>
-          <p className="auth-card-description">
-            Tell us a little about yourself and how you plan to use the API.
-          </p>
-
-          {error && (
-            <div className="auth-error">
-              <span>!</span>
-              {error}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit}>
-
-            <div className="auth-form-group">
-              <label htmlFor="register-name">Full name</label>
-              <input
-                id="register-name"
-                type="text"
-                name="name"
-                placeholder="Enter your full name"
-                value={formData.name}
-                onChange={handleChange}
-                autoComplete="name"
-                required
-              />
-            </div>
-
-            <div className="auth-form-group">
-              <label htmlFor="register-email">Email address</label>
-              <input
-                id="register-email"
-                type="email"
-                name="email"
-                placeholder="you@example.com"
-                value={formData.email}
-                onChange={handleChange}
-                autoComplete="email"
-                required
-              />
-            </div>
-
-            <div className="auth-form-group">
-              <label htmlFor="register-organization">
-                Organization / Company
-              </label>
-              <input
-                id="register-organization"
-                type="text"
-                name="organization"
-                placeholder="Your company or organization"
-                value={formData.organization}
-                onChange={handleChange}
-                required
-              />
-            </div>
-
-            <div className="auth-form-group">
-              <label htmlFor="register-purpose">
-                How will you use WeatherHub API?
-              </label>
-              <textarea
-                id="register-purpose"
-                name="purpose"
-                placeholder="Describe your application or project..."
-                rows="3"
-                value={formData.purpose}
-                onChange={handleChange}
-                required
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="auth-submit-button"
-              disabled={loading}
-            >
-              {loading ? "Submitting request..." : "Submit Access Request →"}
-            </button>
-
-          </form>
-
-          <div className="auth-card-footer">
-            Already have an API key?
-            <Link to="/login"> Sign in</Link>
+        <form onSubmit={handleSubmit}>
+          <div style={{ marginBottom: "15px" }}>
+            <label>Full Name</label>
+            <input
+              type="text"
+              name="name"
+              placeholder="Enter your full name"
+              value={formData.name}
+              onChange={handleChange}
+              minLength={2}
+              maxLength={100}
+              required
+              style={inputStyle}
+            />
           </div>
 
-        </section>
-      </main>
+          <div style={{ marginBottom: "15px" }}>
+            <label>Email Address</label>
+            <input
+              type="email"
+              name="email"
+              placeholder="Enter your email"
+              value={formData.email}
+              onChange={handleChange}
+              maxLength={150}
+              required
+              style={inputStyle}
+            />
+          </div>
 
-      <footer className="auth-footer">
-        © 2026 WeatherHub API. Built for developers.
-      </footer>
+          <div style={{ marginBottom: "15px" }}>
+            <label>Organization</label>
+            <input
+              type="text"
+              name="organization"
+              placeholder="Enter your organization"
+              value={formData.organization}
+              onChange={handleChange}
+              style={inputStyle}
+            />
+          </div>
 
+          <div style={{ marginBottom: "15px" }}>
+            <label>Purpose of API Usage</label>
+            <textarea
+              name="purpose"
+              placeholder="Why do you want to use WeatherHub API?"
+              value={formData.purpose}
+              onChange={handleChange}
+              minLength={5}
+              maxLength={500}
+              required
+              rows={3}
+              style={{
+                ...inputStyle,
+                resize: "vertical"
+              }}
+            />
+          </div>
+
+          <div style={{ marginBottom: "20px" }}>
+            <label>Create Password</label>
+            <input
+              type="password"
+              name="password"
+              placeholder="Minimum 8 characters"
+              value={formData.password}
+              onChange={handleChange}
+              minLength={8}
+              maxLength={128}
+              autoComplete="new-password"
+              required
+              style={inputStyle}
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            style={{
+              width: "100%",
+              padding: "15px",
+              background: loading ? "#93b4f5" : "#3478e5",
+              color: "#ffffff",
+              border: "none",
+              borderRadius: "8px",
+              fontWeight: "bold",
+              cursor: loading ? "not-allowed" : "pointer"
+            }}
+          >
+            {loading
+              ? "Submitting..."
+              : "Submit Access Request →"}
+          </button>
+        </form>
+
+        <hr style={{ margin: "25px 0" }} />
+
+        <p style={{ textAlign: "center", color: "#777" }}>
+          Already have an API key?{" "}
+          <Link
+            to="/login"
+            style={{
+              color: "#3478e5",
+              fontWeight: "bold",
+              textDecoration: "none"
+            }}
+          >
+            Sign in
+          </Link>
+        </p>
+      </div>
     </div>
   );
 }
+
+const inputStyle = {
+  width: "100%",
+  boxSizing: "border-box",
+  padding: "12px",
+  marginTop: "7px",
+  border: "1px solid #d1d5db",
+  borderRadius: "7px",
+  outline: "none",
+  fontSize: "14px"
+};
 
 export default Register;
